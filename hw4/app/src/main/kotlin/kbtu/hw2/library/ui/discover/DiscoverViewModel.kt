@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kbtu.hw2.library.data.LibraryRepository
 import kbtu.hw2.library.domain.Book
+import kbtu.hw2.library.domain.RemoteException
 import kbtu.hw2.library.ui.common.EventfulViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -15,8 +16,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import retrofit2.HttpException
-import java.io.IOException
 
 class DiscoverViewModel(
     private val repository: LibraryRepository,
@@ -69,12 +68,8 @@ class DiscoverViewModel(
                 DiscoverResult.Success(repository.searchRemoteBooks(query))
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: IOException) {
-                DiscoverResult.Error("No internet connection. Check your network and try again.")
-            } catch (e: HttpException) {
-                DiscoverResult.Error("Server error (${e.code()}). Please try again later.")
-            } catch (e: Exception) {
-                DiscoverResult.Error("Something went wrong: ${e.message ?: "unknown error"}")
+            } catch (e: RemoteException) {
+                DiscoverResult.Error(e.message ?: "Request failed.")
             }
         }
     }

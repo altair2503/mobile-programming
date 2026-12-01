@@ -12,9 +12,13 @@ import kbtu.hw2.library.domain.Book
 import kbtu.hw2.library.domain.BusinessRuleException
 import kbtu.hw2.library.domain.Loan
 import kbtu.hw2.library.domain.LoanPolicy
+import kbtu.hw2.library.domain.RemoteException
 import kbtu.hw2.library.domain.lateDays
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import retrofit2.HttpException
+import java.io.IOException
 
 /**
  * Single access point to persistent data. All multi-step changes run inside
@@ -44,9 +48,18 @@ class LibraryRepository(
 
     // ---- Remote catalog (Open Library, Retrofit + coroutines) ----
 
-    /** Searches the remote catalog. Throws IOException / HttpException on network errors. */
-    suspend fun searchRemoteBooks(query: String): List<Book> =
+    /** Searches the remote catalog. Network errors are converted to [RemoteException]. */
+    suspend fun searchRemoteBooks(query: String): List<Book> = try {
         api.searchBooks(query.trim()).docs.mapNotNull { it.toDomain() }.distinctBy { it.id }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: IOException) {
+        throw RemoteException.NoConnection()
+    } catch (e: HttpException) {
+        throw RemoteException.Server(e.code())
+    } catch (e: Exception) {
+        throw RemoteException.Unknown(e)
+    }
 
     // ---- Book CRUD ----
 

@@ -42,14 +42,24 @@ class ReadingTimerWorker(
         private const val KEY_BOOK_ID = "bookId"
         private const val KEY_TITLE = "title"
 
-        /** Schedules a reminder for [bookId] after [delayMinutes]; a new timer replaces the previous one for the book. */
-        fun schedule(context: Context, bookId: String, title: String, delayMinutes: Long) {
+        /**
+         * Schedules the "time is up" notification after [delayMillis].
+         * A new call replaces the previous timer of the same book.
+         */
+        fun schedule(context: Context, bookId: String, title: String, delayMillis: Long) {
             val request = OneTimeWorkRequestBuilder<ReadingTimerWorker>()
-                .setInitialDelay(delayMinutes, TimeUnit.MINUTES)
+                .setInitialDelay(delayMillis.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
                 .setInputData(workDataOf(KEY_BOOK_ID to bookId, KEY_TITLE to title))
                 .build()
             WorkManager.getInstance(context)
-                .enqueueUniqueWork("reading-timer-$bookId", ExistingWorkPolicy.REPLACE, request)
+                .enqueueUniqueWork(uniqueName(bookId), ExistingWorkPolicy.REPLACE, request)
         }
+
+        /** Cancels the pending notification of a book's timer (pause, reset, close). */
+        fun cancel(context: Context, bookId: String) {
+            WorkManager.getInstance(context).cancelUniqueWork(uniqueName(bookId))
+        }
+
+        private fun uniqueName(bookId: String) = "reading-timer-$bookId"
     }
 }

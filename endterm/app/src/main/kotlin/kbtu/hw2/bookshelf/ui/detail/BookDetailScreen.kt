@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
@@ -50,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kbtu.hw2.bookshelf.domain.Book
 import kbtu.hw2.bookshelf.domain.ReadingPolicy
+import kbtu.hw2.bookshelf.domain.TimerPhase
+import kbtu.hw2.bookshelf.domain.TimerView
+import kbtu.hw2.bookshelf.domain.formatCountdown
 import kbtu.hw2.bookshelf.domain.Review
 import kbtu.hw2.bookshelf.domain.ShelfEntry
 import kbtu.hw2.bookshelf.domain.ShelfStatus
@@ -73,6 +77,7 @@ fun BookDetailScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val goalMinutes by viewModel.goalInputText.collectAsStateWithLifecycle()
+    val timer by viewModel.timerView.collectAsStateWithLifecycle()
     CollectUiEvents(viewModel.events, onNavigateBack = onBack)
     val book = uiState.book
     val signedIn = uiState.currentUserId != null
@@ -143,11 +148,24 @@ fun BookDetailScreen(
                 }
                 if (uiState.shelfEntry?.status == ShelfStatus.CURRENTLY_READING) {
                     item(key = "reading-goal") {
-                        ReadingGoalSection(
-                            minutesText = goalMinutes,
-                            onMinutesChange = viewModel::onGoalInputChange,
-                            onStart = { requireSignIn { viewModel.scheduleReadingGoal() } },
-                        )
+                        val activeTimer = timer
+                        if (activeTimer == null) {
+                            ReadingGoalSection(
+                                minutesText = goalMinutes,
+                                onMinutesChange = viewModel::onGoalInputChange,
+                                onStart = { requireSignIn { viewModel.scheduleReadingGoal() } },
+                            )
+                        } else {
+                            ReadingTimerCard(
+                                timer = activeTimer,
+                                onStart = viewModel::startTimer,
+                                onPause = viewModel::pauseTimer,
+                                onResume = viewModel::resumeTimer,
+                                onReset = viewModel::resetTimer,
+                                onAddFiveMinutes = viewModel::addFiveMinutes,
+                                onClose = viewModel::closeTimer,
+                            )
+                        }
                     }
                 }
                 item(key = "reviews-header") {
@@ -356,6 +374,83 @@ private fun ReadingGoalSection(
                 modifier = Modifier.weight(1f),
             )
             Button(onClick = onStart) { Text("Start") }
+        }
+    }
+}
+
+/** Countdown card: big time, progress bar and the controls that fit the current state. */
+@Composable
+private fun ReadingTimerCard(
+    timer: TimerView,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onReset: () -> Unit,
+    onAddFiveMinutes: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val statusText = when (timer.phase) {
+        TimerPhase.IDLE -> "Ready to start"
+        TimerPhase.RUNNING -> "Reading…"
+        TimerPhase.PAUSED -> "Paused"
+        TimerPhase.FINISHED -> "Time is up!"
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Reading timer",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.Close, contentDescription = "Close timer")
+                }
+            }
+            Text(
+                text = formatCountdown(timer.remainingMillis),
+                style = MaterialTheme.typography.displayMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (timer.phase == TimerPhase.FINISHED) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+            LinearProgressIndicator(
+                progress = { timer.progress },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (timer.phase) {
+                    TimerPhase.IDLE -> Button(onClick = onStart) { Text("Start") }
+                    TimerPhase.RUNNING -> Button(onClick = onPause) { Text("Pause") }
+                    TimerPhase.PAUSED -> Button(onClick = onResume) { Text("Resume") }
+                    TimerPhase.FINISHED -> Button(onClick = onStart) { Text("Start again") }
+                }
+                if (timer.phase != TimerPhase.IDLE) {
+                    OutlinedButton(onClick = onReset) { Text("Reset") }
+                }
+            }
+            if (timer.phase != TimerPhase.FINISHED) {
+                TextButton(onClick = onAddFiveMinutes) { Text("+5 min") }
+            }
         }
     }
 }

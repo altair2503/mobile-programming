@@ -4,7 +4,7 @@ import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
-import io.ktor.server.auth.Authentication
+import io.ktor.server.auth.AuthenticationConfig
 import io.ktor.server.auth.jwt.JWTPrincipal
 import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.auth.principal
@@ -13,9 +13,9 @@ import java.util.Date
 
 const val AUTH_JWT = "auth-jwt"
 
-private const val ISSUER = "library-backend"
-private const val AUDIENCE = "library-app"
-private const val REALM = "library"
+private const val ISSUER = "bookshelf-backend"
+private const val AUDIENCE = "bookshelf-app"
+private const val REALM = "bookshelf"
 private const val TOKEN_TTL_MS = 7L * 24 * 60 * 60 * 1000
 
 // Secret comes from the environment and is never stored in the repository.
@@ -23,7 +23,7 @@ private val jwtSecret: String =
     System.getenv("JWT_SECRET")?.takeIf { it.length >= 32 }
         ?: error("Set environment variable JWT_SECRET (at least 32 characters)")
 
-fun Authentication.Configuration.configureJwt() {
+fun AuthenticationConfig.configureJwt() {
     jwt(AUTH_JWT) {
         realm = REALM
         verifier(

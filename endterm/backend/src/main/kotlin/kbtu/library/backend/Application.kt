@@ -3,6 +3,8 @@ package kbtu.library.backend
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
+import io.ktor.server.application.install
+import io.ktor.server.application.log
 import io.ktor.server.auth.Authentication
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
@@ -13,8 +15,10 @@ import io.ktor.server.response.respond
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
 
+private const val SERVER_PORT = 8080
+
 fun main() {
-    embeddedServer(Netty, port = 8080, host = "0.0.0.0", module = Application::module).start(wait = true)
+    embeddedServer(Netty, port = SERVER_PORT, host = "0.0.0.0", module = Application::module).start(wait = true)
 }
 
 fun Application.module() {
@@ -35,7 +39,7 @@ fun Application.module() {
             call.respond(HttpStatusCode.BadRequest, ErrorResponse("Invalid request body"))
         }
         exception<Throwable> { call, cause ->
-            log.error("Unhandled error", cause)
+            this@module.log.error("Unhandled error", cause)
             call.respond(HttpStatusCode.InternalServerError, ErrorResponse("Internal server error"))
         }
     }
@@ -47,5 +51,6 @@ fun Application.module() {
     routing {
         authRoutes()
         bookRoutes()
+        shelfRoutes()
     }
 }

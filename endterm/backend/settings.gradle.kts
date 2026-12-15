@@ -1,1 +1,1 @@
-rootProject.name = "library-backend"
+rootProject.name = "reading-tracker-backend"

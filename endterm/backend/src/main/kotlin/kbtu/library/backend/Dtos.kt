@@ -8,7 +8,9 @@ class ApiException(val status: HttpStatusCode, message: String) : RuntimeExcepti
 @Serializable
 data class ErrorResponse(val error: String)
 
-// ---- Auth ----
+enum class ShelfStatus { WANT_TO_READ, CURRENTLY_READING, READ }
+
+// ---- Auth and profile ----
 
 @Serializable
 data class RegisterRequest(val email: String, val password: String, val name: String)
@@ -25,12 +27,18 @@ data class AuthResponse(val token: String, val user: UserDto)
 @Serializable
 data class ProfileDto(
     val user: UserDto,
-    val activeLoans: Int,
-    val overdueLoans: Int,
-    val totalLoans: Int,
+    val readingGoal: Int,
+    val readThisYear: Int,
+    val pagesReadThisYear: Int,
+    val currentlyReading: Int,
+    val wantToRead: Int,
+    val reviewsCount: Int,
 )
 
-// ---- Books ----
+@Serializable
+data class GoalRequest(val goal: Int)
+
+// ---- Books and reviews ----
 
 @Serializable
 data class BookDto(
@@ -40,8 +48,8 @@ data class BookDto(
     val genre: String,
     val pages: Int,
     val coverUrl: String? = null,
-    val isDigital: Boolean = false,
-    val borrowed: Boolean,
+    val averageRating: Double,
+    val ratingsCount: Int,
     val updatedAt: Long,
 )
 
@@ -53,21 +61,39 @@ data class BookRequest(
     val genre: String,
     val pages: Int,
     val coverUrl: String? = null,
-    val isDigital: Boolean = false,
 )
-
-// ---- Loans ----
 
 @Serializable
-data class LoanDto(
+data class ReviewDto(
     val id: Long,
     val bookId: String,
-    val bookTitle: String,
-    val borrowedAt: Long,
-    val dueAt: Long,
-    val returnedAt: Long?,
-    val renewCount: Int,
-    val borrowerName: String = "",
-    val lateDays: Int,
-    val overdue: Boolean,
+    val userId: Long,
+    val userName: String,
+    val rating: Int,
+    val text: String,
+    val createdAt: Long,
+    val updatedAt: Long,
 )
+
+@Serializable
+data class ReviewRequest(val rating: Int, val text: String = "")
+
+// ---- Shelf ----
+
+@Serializable
+data class ShelfEntryDto(
+    val bookId: String,
+    val bookTitle: String,
+    val bookAuthor: String,
+    val bookCoverUrl: String? = null,
+    val bookPages: Int,
+    val status: String,
+    val currentPage: Int,
+    val startedAt: Long? = null,
+    val finishedAt: Long? = null,
+    val updatedAt: Long,
+)
+
+/** [currentPage] is used only for CURRENTLY_READING; when omitted the saved page is kept. */
+@Serializable
+data class ShelfRequest(val status: String, val currentPage: Int? = null)

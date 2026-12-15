@@ -1,20 +1,29 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
 }
 
+// Override with `backend.url=...` in the root local.properties (not committed).
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+val backendUrl: String = localProperties.getProperty("backend.url") ?: "http://10.0.2.2:8080/"
+
 android {
-    namespace = "kbtu.hw2.library"
+    namespace = "kbtu.hw2.bookshelf"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "kbtu.hw2.library"
+        applicationId = "kbtu.hw2.bookshelf"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
-        buildConfigField("String", "BACKEND_URL", "\"http://10.0.2.2:8080/\"")
+        buildConfigField("String", "BACKEND_URL", "\"$backendUrl\"")
     }
 
     buildTypes {

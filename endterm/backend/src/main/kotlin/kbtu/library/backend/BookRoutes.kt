@@ -1,6 +1,7 @@
 package kbtu.library.backend
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
@@ -10,53 +11,60 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import org.jetbrains.exposed.sql.CustomFunction
+import org.jetbrains.exposed.sql.DoubleColumnType
 import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SortOrder
+import org.jetbrains.exposed.sql.and
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.like
+import org.jetbrains.exposed.sql.or
+import org.jetbrains.exposed.sql.count
 import org.jetbrains.exposed.sql.deleteWhere
 import org.jetbrains.exposed.sql.innerJoin
 import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.isNull
+import org.jetbrains.exposed.sql.select
 import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.statements.UpdateBuilder
 import org.jetbrains.exposed.sql.update
 import org.jetbrains.exposed.sql.transactions.experimental.newSuspendedTransaction
 
-private const val DAY_MS = 24L * 60 * 60 * 1000
-private const val LOAN_PERIOD_MS = 14 * DAY_MS
-private const val MAX_RENEWALS = 2
-
 fun Route.bookRoutes() {
-    // Public: guests can browse the catalog.
+    // Public: guests can browse books and read reviews.
     route("/books") {
         get {
             val q = call.request.queryParameters["q"]?.trim().orEmpty()
 
             val books = newSuspendedTransaction {
-                val borrowedIds = Loans.selectAll().where { Loans.returnedAt.isNull() }
-                    .map { it[Loans.bookId] }
-                    .toSet()
-                val rows = if (q.isEmpty()) {
-                    Books.selectAll().toList()
-                } else {
+                val stats = ratingStats()
+                val query = if (q.isEmpty()) {
                     Books.selectAll()
-                        .where { (Books.title like "%$q%") or (Books.author like "%$q%") }
-                        .toList()
+                } else {
+                    Books.selectAll().where { (Books.title like "%$q%") or (Books.author like "%$q%") }
                 }
-                rows.map { row -> row.toBookDto(borrowed = row[Books.id] in borrowedIds) }
+                query.map { row -> row.toBookDto(stats[row[Books.id]]) }
             }
             call.respond(books)
         }
 
         get("/{id}") {
-            val id = call.parameters["id"]!!
+            val id = call.pathParam("id")
             val dto = newSuspendedTransaction {
-                findBook(id).toBookDto(borrowed = activeLoanOf(id) != null)
+                findBook(id).toBookDto(ratingStats()[id])
             }
             call.respond(dto)
         }
 
-        // Authenticated: create, edit, delete and loan actions.
+        get("/{id}/reviews") {
+            val id = call.pathParam("id")
+            val reviews = newSuspendedTransaction {
+                findBook(id)
+                reviewsOf(id)
+            }
+            call.respond(reviews)
+        }
+
+        // Authenticated: add, edit, delete and review.
         authenticate(AUTH_JWT) {
             post {
                 val req = call.receive<BookRequest>()
@@ -68,186 +76,148 @@ fun Route.bookRoutes() {
                     }
                     Books.insert {
                         it[Books.id] = req.id
-                        it[Books.title] = req.title.trim()
-                        it[Books.author] = req.author.trim()
-                        it[Books.genre] = req.genre.trim()
-                        it[Books.pages] = req.pages
-                        it[Books.isDigital] = req.isDigital
-                        it[Books.coverUrl] = req.coverUrl?.trim()?.takeIf { url -> url.isNotEmpty() }
-                        it[Books.updatedAt] = System.currentTimeMillis()
+                        req.writeTo(it)
                     }
-                    findBook(req.id).toBookDto(borrowed = false)
+                    findBook(req.id).toBookDto(stats = null)
                 }
                 call.respond(HttpStatusCode.Created, dto)
             }
 
             put("/{id}") {
-                val id = call.parameters["id"]!!
+                val id = call.pathParam("id")
                 val req = call.receive<BookRequest>().copy(id = id)
                 req.validate()
 
                 val dto = newSuspendedTransaction {
                     findBook(id)
-                    Books.update({ Books.id eq id }) {
-                        it[Books.title] = req.title.trim()
-                        it[Books.author] = req.author.trim()
-                        it[Books.genre] = req.genre.trim()
-                        it[Books.pages] = req.pages
-                        it[Books.isDigital] = req.isDigital
-                        it[Books.coverUrl] = req.coverUrl?.trim()?.takeIf { url -> url.isNotEmpty() }
-                        it[Books.updatedAt] = System.currentTimeMillis()
-                    }
-                    findBook(id).toBookDto(borrowed = activeLoanOf(id) != null)
+                    Books.update({ Books.id eq id }) { req.writeTo(it) }
+                    findBook(id).toBookDto(ratingStats()[id])
                 }
                 call.respond(dto)
             }
 
             delete("/{id}") {
-                val id = call.parameters["id"]!!
+                val id = call.pathParam("id")
                 newSuspendedTransaction {
                     findBook(id)
-                    if (activeLoanOf(id) != null) {
-                        throw ApiException(HttpStatusCode.Conflict, "Cannot delete a book that is currently borrowed")
+                    if (ShelfEntries.selectAll().where { ShelfEntries.bookId eq id }.any()) {
+                        throw ApiException(HttpStatusCode.Conflict, "Cannot delete a book that is on someone's shelf")
                     }
-                    Loans.deleteWhere { Loans.bookId eq id }
+                    Reviews.deleteWhere { Reviews.bookId eq id }
                     Books.deleteWhere { Books.id eq id }
                 }
                 call.respond(HttpStatusCode.NoContent)
             }
 
-            post("/{id}/borrow") {
+            // Creates or replaces the signed-in user's review of the book.
+            put("/{id}/review") {
                 val uid = call.currentUserId()
-                val id = call.parameters["id"]!!
+                val bookId = call.pathParam("id")
+                val req = call.receive<ReviewRequest>()
+                validateReview(req.rating, req.text)
+
                 val dto = newSuspendedTransaction {
-                    findBook(id)
-                    if (activeLoanOf(id) != null) {
-                        throw ApiException(HttpStatusCode.Conflict, "This book is already borrowed")
-                    }
+                    findBook(bookId)
                     val now = System.currentTimeMillis()
-                    val loanId = Loans.insert {
-                        it[Loans.bookId] = id
-                        it[Loans.userId] = uid
-                        it[Loans.borrowedAt] = now
-                        it[Loans.dueAt] = now + LOAN_PERIOD_MS
-                        it[Loans.renewCount] = 0
-                    } get Loans.id
-                    loanDtoOf(loanId)
-                }
-                call.respond(HttpStatusCode.Created, dto)
-            }
-
-            post("/{id}/return") {
-                val uid = call.currentUserId()
-                val id = call.parameters["id"]!!
-                val dto = newSuspendedTransaction {
-                    val loan = borrowerLoanOf(id, uid)
-                    Loans.update({ Loans.id eq loan[Loans.id] }) {
-                        it[Loans.returnedAt] = System.currentTimeMillis()
+                    val existing = Reviews.selectAll()
+                        .where { (Reviews.bookId eq bookId) and (Reviews.userId eq uid) }
+                        .singleOrNull()
+                    val reviewId = if (existing == null) {
+                        Reviews.insert {
+                            it[Reviews.bookId] = bookId
+                            it[Reviews.userId] = uid
+                            it[Reviews.rating] = req.rating
+                            it[Reviews.text] = req.text.trim()
+                            it[Reviews.createdAt] = now
+                            it[Reviews.updatedAt] = now
+                        } get Reviews.id
+                    } else {
+                        Reviews.update({ Reviews.id eq existing[Reviews.id] }) {
+                            it[Reviews.rating] = req.rating
+                            it[Reviews.text] = req.text.trim()
+                            it[Reviews.updatedAt] = now
+                        }
+                        existing[Reviews.id]
                     }
-                    loanDtoOf(loan[Loans.id])
-                }
-                call.respond(dto)
-            }
-
-            post("/{id}/extend") {
-                val uid = call.currentUserId()
-                val id = call.parameters["id"]!!
-                val dto = newSuspendedTransaction {
-                    val loan = borrowerLoanOf(id, uid)
-                    val renewals = loan[Loans.renewCount]
-                    if (renewals >= MAX_RENEWALS) {
-                        throw ApiException(HttpStatusCode.Conflict, "Renewal limit reached ($MAX_RENEWALS)")
-                    }
-                    val base = maxOf(loan[Loans.dueAt], System.currentTimeMillis())
-                    Loans.update({ Loans.id eq loan[Loans.id] }) {
-                        it[Loans.dueAt] = base + LOAN_PERIOD_MS
-                        it[Loans.renewCount] = renewals + 1
-                    }
-                    loanDtoOf(loan[Loans.id])
+                    reviewDtoOf(reviewId)
                 }
                 call.respond(dto)
             }
-        }
-    }
 
-    authenticate(AUTH_JWT) {
-        get("/loans/me") {
-            val uid = call.currentUserId()
-            val loans = newSuspendedTransaction {
-                Loans.selectAll()
-                    .where { Loans.userId eq uid }
-                    .orderBy(Loans.borrowedAt, SortOrder.DESC)
-                    .toList()
-                    .map { loanDtoOf(it[Loans.id]) }
+            delete("/{id}/review") {
+                val uid = call.currentUserId()
+                val bookId = call.pathParam("id")
+                newSuspendedTransaction {
+                    val removed = Reviews.deleteWhere { (Reviews.bookId eq bookId) and (Reviews.userId eq uid) }
+                    if (removed == 0) throw ApiException(HttpStatusCode.NotFound, "You have not reviewed this book")
+                }
+                call.respond(HttpStatusCode.NoContent)
             }
-            call.respond(loans)
         }
     }
 }
 
-// ---- Helpers (must run inside a transaction) ----
+// ---- Helpers (internal: shared with the shelf routes; must run inside a transaction) ----
 
-private fun ResultRow.toBookDto(borrowed: Boolean) = BookDto(
+private data class RatingStats(val average: Double, val count: Int)
+
+/** Average rating and number of ratings per book, computed from all reviews. */
+private fun ratingStats(): Map<String, RatingStats> {
+    // Raw SQL AVG (not Exposed's avg(), which rounds to a fixed scale) to keep full double precision.
+    val average = CustomFunction<Double>("AVG", DoubleColumnType(), Reviews.rating)
+    val count = Reviews.id.count()
+    return Reviews
+        .select(Reviews.bookId, average, count)
+        .groupBy(Reviews.bookId)
+        .associate { row -> row[Reviews.bookId] to RatingStats(row[average], row[count].toInt()) }
+}
+
+private fun ResultRow.toBookDto(stats: RatingStats?) = BookDto(
     id = this[Books.id],
     title = this[Books.title],
     author = this[Books.author],
     genre = this[Books.genre],
     pages = this[Books.pages],
     coverUrl = this[Books.coverUrl],
-    isDigital = this[Books.isDigital],
-    borrowed = borrowed,
+    averageRating = stats?.average ?: 0.0,
+    ratingsCount = stats?.count ?: 0,
     updatedAt = this[Books.updatedAt],
 )
 
-private fun findBook(id: String): ResultRow =
+/** Writes the editable fields of a book, trimmed, and stamps [Books.updatedAt]. */
+private fun BookRequest.writeTo(statement: UpdateBuilder<*>) {
+    statement[Books.title] = title.trim()
+    statement[Books.author] = author.trim()
+    statement[Books.genre] = genre.trim()
+    statement[Books.pages] = pages
+    statement[Books.coverUrl] = coverUrl?.trim()?.takeIf { it.isNotEmpty() }
+    statement[Books.updatedAt] = System.currentTimeMillis()
+}
+
+internal fun findBook(id: String): ResultRow =
     Books.selectAll().where { Books.id eq id }.singleOrNull()
         ?: throw ApiException(HttpStatusCode.NotFound, "Book not found")
 
-private fun activeLoanOf(bookId: String): ResultRow? =
-    Loans.selectAll()
-        .where { (Loans.bookId eq bookId) and Loans.returnedAt.isNull() }
-        .singleOrNull()
+private fun reviewsOf(bookId: String): List<ReviewDto> =
+    (Reviews innerJoin Users).selectAll()
+        .where { Reviews.bookId eq bookId }
+        .orderBy(Reviews.updatedAt, SortOrder.DESC)
+        .toList()
+        .map { it.toReviewDto() }
 
-private fun borrowerLoanOf(bookId: String, uid: Long): ResultRow {
-    val loan = activeLoanOf(bookId)
-        ?: throw ApiException(HttpStatusCode.Conflict, "This book is not currently borrowed")
-    if (loan[Loans.userId] != uid) {
-        throw ApiException(HttpStatusCode.Forbidden, "Only the borrower can do this")
-    }
-    return loan
-}
+internal fun reviewDtoOf(reviewId: Long): ReviewDto =
+    (Reviews innerJoin Users).selectAll()
+        .where { Reviews.id eq reviewId }
+        .single()
+        .toReviewDto()
 
-private fun loanDtoOf(loanId: Long): LoanDto {
-    val row = (Loans innerJoin Books).selectAll().where { Loans.id eq loanId }.single()
-    val now = System.currentTimeMillis()
-    val dueAt = row[Loans.dueAt]
-    val returnedAt = row[Loans.returnedAt]
-    val lateMs = (returnedAt ?: now) - dueAt
-    val lateDays = if (lateMs > 0) ((lateMs + DAY_MS - 1) / DAY_MS).toInt() else 0
-    val borrowerName = Users.selectAll().where { Users.id eq row[Loans.userId] }.single()[Users.name]
-    return LoanDto(
-        id = row[Loans.id],
-        borrowerName = borrowerName,
-        bookId = row[Loans.bookId],
-        bookTitle = row[Books.title],
-        borrowedAt = row[Loans.borrowedAt],
-        dueAt = dueAt,
-        returnedAt = returnedAt,
-        renewCount = row[Loans.renewCount],
-        lateDays = lateDays,
-        overdue = returnedAt == null && now > dueAt,
-    )
-}
-
-private fun BookRequest.validate() {
-    fun fail(message: String): Nothing = throw ApiException(HttpStatusCode.UnprocessableEntity, message)
-
-    if (!Regex("^[A-Za-z0-9_-]{3,64}$").matches(id)) {
-        fail("Book id must be 3-64 characters: letters, digits, _ or -")
-    }
-    if (title.isBlank() || title.length > 200) fail("Title must be 1-200 characters")
-    if (author.isBlank() || author.length > 200) fail("Author must be 1-200 characters")
-    if (genre.isBlank() || genre.length > 200) fail("Genre must be 1-200 characters")
-    if (!isDigital && pages !in 1..10_000) fail("Pages must be between 1 and 10000")
-    if (coverUrl != null && coverUrl.length > 500) fail("Cover URL is too long")
-}
+private fun ResultRow.toReviewDto() = ReviewDto(
+    id = this[Reviews.id],
+    bookId = this[Reviews.bookId],
+    userId = this[Reviews.userId],
+    userName = this[Users.name],
+    rating = this[Reviews.rating],
+    text = this[Reviews.text],
+    createdAt = this[Reviews.createdAt],
+    updatedAt = this[Reviews.updatedAt],
+)

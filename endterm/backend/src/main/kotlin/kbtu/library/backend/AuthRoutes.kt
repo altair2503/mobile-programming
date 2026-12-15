@@ -1,17 +1,22 @@
 package kbtu.library.backend
 
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.call
 import io.ktor.server.auth.authenticate
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
+import java.time.Year
+import java.time.ZoneOffset
 import org.jetbrains.exposed.sql.ResultRow
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.selectAll
 import org.jetbrains.exposed.sql.insert
+import org.jetbrains.exposed.sql.selectAll
+import org.jetbrains.exposed.sql.update
 import org.jetbrains.exposed.sql.transactions.experimental.newSuspendedTransaction
 
 fun Route.authRoutes() {
@@ -22,9 +27,7 @@ fun Route.authRoutes() {
             val name = req.name.trim()
             validateEmail(email)
             validatePassword(req.password)
-            if (name.isEmpty() || name.length > 100) {
-                throw ApiException(HttpStatusCode.UnprocessableEntity, "Name must be 1-100 characters")
-            }
+            validateName(name)
 
             val response = newSuspendedTransaction {
                 if (Users.selectAll().where { Users.email eq email }.any()) {
@@ -47,10 +50,8 @@ fun Route.authRoutes() {
 
             val response = newSuspendedTransaction {
                 val row = Users.selectAll().where { Users.email eq email }.singleOrNull()
-                    ?: throw ApiException(HttpStatusCode.Unauthorized, "Invalid email or password")
-                if (!verifyPassword(req.password, row[Users.passwordHash])) {
-                    throw ApiException(HttpStatusCode.Unauthorized, "Invalid email or password")
-                }
+                    ?: throw invalidCredentials()
+                if (!verifyPassword(req.password, row[Users.passwordHash])) throw invalidCredentials()
                 AuthResponse(createToken(row[Users.id]), row.toUserDto())
             }
             call.respond(response)
@@ -61,19 +62,16 @@ fun Route.authRoutes() {
         route("/users") {
             get("/me") {
                 val uid = call.currentUserId()
+                call.respond(newSuspendedTransaction { profileOf(uid) })
+            }
 
+            put("/me/goal") {
+                val uid = call.currentUserId()
+                val req = call.receive<GoalRequest>()
+                validateGoal(req.goal)
                 val profile = newSuspendedTransaction {
-                    val user = Users.selectAll().where { Users.id eq uid }.singleOrNull()
-                        ?: throw ApiException(HttpStatusCode.Unauthorized, "User not found")
-                    val now = System.currentTimeMillis()
-                    val mine = Loans.selectAll().where { Loans.userId eq uid }.toList()
-                    val active = mine.filter { it[Loans.returnedAt] == null }
-                    ProfileDto(
-                        user = user.toUserDto(),
-                        activeLoans = active.size,
-                        overdueLoans = active.count { it[Loans.dueAt] < now },
-                        totalLoans = mine.size,
-                    )
+                    Users.update({ Users.id eq uid }) { it[Users.readingGoal] = req.goal }
+                    profileOf(uid)
                 }
                 call.respond(profile)
             }
@@ -81,20 +79,30 @@ fun Route.authRoutes() {
     }
 }
 
+private fun invalidCredentials() = ApiException(HttpStatusCode.Unauthorized, "Invalid email or password")
+
+/** Must run inside a transaction. Counts use UTC calendar years. */
+private fun profileOf(uid: Long): ProfileDto {
+    val user = Users.selectAll().where { Users.id eq uid }.singleOrNull()
+        ?: throw ApiException(HttpStatusCode.Unauthorized, "User not found")
+    val yearStart = Year.now(ZoneOffset.UTC).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    val shelf = shelfOf(uid).toList()
+    val readThisYear = shelf.filter { row ->
+        row[ShelfEntries.status] == ShelfStatus.READ.name && (row[ShelfEntries.finishedAt] ?: 0L) >= yearStart
+    }
+    return ProfileDto(
+        user = user.toUserDto(),
+        readingGoal = user[Users.readingGoal],
+        readThisYear = readThisYear.size,
+        pagesReadThisYear = readThisYear.sumOf { it[Books.pages] },
+        currentlyReading = shelf.count { it[ShelfEntries.status] == ShelfStatus.CURRENTLY_READING.name },
+        wantToRead = shelf.count { it[ShelfEntries.status] == ShelfStatus.WANT_TO_READ.name },
+        reviewsCount = Reviews.selectAll().where { Reviews.userId eq uid }.count().toInt(),
+    )
+}
+
 private fun ResultRow.toUserDto() = UserDto(
     id = this[Users.id],
     email = this[Users.email],
     name = this[Users.name],
 )
-
-private fun validateEmail(email: String) {
-    val valid = email.length <= 255 && Regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$").matches(email)
-    if (!valid) throw ApiException(HttpStatusCode.UnprocessableEntity, "Invalid email")
-}
-
-private fun validatePassword(password: String) {
-    // bcrypt only uses the first 72 bytes, so longer passwords are rejected.
-    if (password.length !in 6..72) {
-        throw ApiException(HttpStatusCode.UnprocessableEntity, "Password must be 6-72 characters")
-    }
-}

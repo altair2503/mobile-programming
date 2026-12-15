@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LibraryCatalog"
+rootProject.name = "Reading Tracker"
 include(":app")

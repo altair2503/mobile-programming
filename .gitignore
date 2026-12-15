@@ -12,3 +12,4 @@ Thumbs.db
 # Local secrets (if you add env files later)
 .env
 .env.*
+BookShelf
